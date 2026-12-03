@@ -32,12 +32,19 @@ const KNOWN_STOCKX_STATUSES = new Set([
   "AC_AUTHENTICATION_SUCCESS",
   "AC_STAGED_TO_SHIP",
   "AC_SHIPPED",
+  // The seller ships straight to us, without authentication ("Order On Its
+  // Way To You", first seen 03-12-2026).
+  "SELLER_SHIPPED_DFS",
   "BUYER_RECEIVED",
   "CANCELLED",
   // Ours, not StockX's: an order StockX moved to History without delivering
   // or cancelling it (ORD-028860, refunded after verification, 26-11-2026).
   "REFUNDED",
-  "CLOSED_NO_DELIVERY"
+  "CLOSED_NO_DELIVERY",
+  // Ours: StockX shows "Order Update" while it looks for a new seller after
+  // the first one fell through. Recognised by the title, whatever code
+  // StockX sends with it.
+  "ORDER_UPDATE"
 ]);
 
 // Nothing follows these; an order in one of them is done.
@@ -185,8 +192,15 @@ function sameMoment(a, b) {
   return Math.abs(new Date(a).getTime() - new Date(b).getTime()) < 60 * 1000;
 }
 
+function orderUpdateStatus(order) {
+  const key = String(order.statusKey || "");
+  if (FINAL_STOCKX_STATUSES.has(key) || key === "ORDER_UPDATE") return null;
+  if (!/^\s*order update\b/i.test(String(order.statusTitle || ""))) return null;
+  return { key: "ORDER_UPDATE", title: key ? `Order Update (StockX code: ${key})` : "Order Update" };
+}
+
 function changesFor(fields, order, now) {
-  const closed = closedStatus(order);
+  const closed = closedStatus(order) || orderUpdateStatus(order);
   if (closed) order = { ...order, statusKey: closed.key, statusTitle: closed.title };
   const status = String(order.statusKey || "").trim();
   if (!status) return null;
@@ -270,7 +284,7 @@ export async function applyPurchaseSweep({ runnerName, accountGroupKey, orders }
   const statusCounts = {};
   const unknownStatuses = new Set();
   for (const order of byNumber.values()) {
-    const status = closedStatus(order)?.key || String(order.statusKey || "?");
+    const status = closedStatus(order)?.key || orderUpdateStatus(order)?.key || String(order.statusKey || "?");
     statusCounts[status] = (statusCounts[status] || 0) + 1;
     if (!KNOWN_STOCKX_STATUSES.has(status)) unknownStatuses.add(`${status} (${order.statusTitle || ""})`);
   }

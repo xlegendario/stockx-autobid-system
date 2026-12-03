@@ -154,6 +154,7 @@ export const RESET_FIELDS = {
   "Purchase Seller Ship By": null,
   "Purchase Delay Warning Sent At": null,
   "Purchase Delay Second Warning Sent At": null,
+  "Purchase Order Update Sent At": null,
   "Purchase Arrival Check Sent At": null
 };
 

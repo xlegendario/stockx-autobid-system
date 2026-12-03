@@ -63,7 +63,8 @@ export function workingDaysBetween(fromMs, toMs) {
   return count;
 }
 
-const ON_ITS_WAY_TO_US = new Set(["AC_SHIPPED"]);
+const ON_ITS_WAY_TO_US = new Set(["AC_SHIPPED", "SELLER_SHIPPED_DFS"]);
+const ORDER_UPDATE = "ORDER_UPDATE";
 const FINISHED = new Set(["BUYER_RECEIVED", "CANCELLED", "REFUNDED", "CLOSED_NO_DELIVERY"]);
 
 // What the store reads. The marketplace is not named: to the store this is
@@ -75,7 +76,9 @@ const STORE_STATUS = {
   AC_RECEIVED: "Being authenticated",
   AC_AUTHENTICATION_SUCCESS: "Authenticated, being packed",
   AC_STAGED_TO_SHIP: "Packed, waiting for the carrier",
-  AC_SHIPPED: "On its way to our warehouse"
+  AC_SHIPPED: "On its way to our warehouse",
+  SELLER_SHIPPED_DFS: "On its way to our warehouse",
+  ORDER_UPDATE: "New pair being sourced"
 };
 
 const WAITING_STATUSES = ["Allocated", "StockX Processing"];
@@ -127,7 +130,7 @@ async function fetchWaitingPurchases() {
     "Purchase Status", "Purchase Status Since", "Purchase Seller Ship By",
     "First StockX Order Placed At", "Order Date", "StockX Order Number",
     "Purchase Delay Warning Sent At", "Purchase Delay Second Warning Sent At",
-    "Purchase Arrival Check Sent At", "Client Delay Warning Channel ID"
+    "Purchase Arrival Check Sent At", "Purchase Order Update Sent At", "Client Delay Warning Channel ID"
   ];
 
   const records = [];
@@ -183,6 +186,20 @@ export function dueMessage(f, now = Date.now()) {
 
   if (FINISHED.has(status)) return null;
 
+  // The first seller fell through and a new one is being looked for. The
+  // store hears that once; while it lasts no delay message goes out, and
+  // afterwards only a pair stuck with the carrier is news to them.
+  if (status === ORDER_UPDATE) {
+    return f["Purchase Order Update Sent At"] ? null : { kind: "order_update", reason: "new_seller" };
+  }
+  if (f["Purchase Order Update Sent At"]) {
+    const told = time(f["Purchase Order Update Sent At"]);
+    if (!f["Purchase Delay Second Warning Sent At"] && inTransitTooLong(f, status, now) && told < time(f["Purchase Status Since"])) {
+      return { kind: "second", reason: "transit" };
+    }
+    return null;
+  }
+
   if (!f["Purchase Delay Warning Sent At"]) {
     if (days >= FIRST_DAYS && !ON_ITS_WAY_TO_US.has(status)) {
       return { kind: "first", reason: "slow" };
@@ -212,7 +229,12 @@ export function storeMessage(f, due) {
   let title;
   let body;
 
-  if (due.reason === "transit") {
+  if (due.kind === "order_update") {
+    title = `🔄 New pair being sourced - ${orderLabel(f)}`;
+    body =
+      "The original seller could not deliver this pair, so we are sourcing a replacement pair for you. " +
+      "This adds a few days to the delivery time. Nothing is needed from you; we will let you know if anything changes.";
+  } else if (due.reason === "transit") {
     title = `⏳ Delay in transit - ${orderLabel(f)}`;
     body =
       "This pair is on its way to our warehouse, but the carrier is taking longer than usual. " +
@@ -270,7 +292,8 @@ async function postInternal(content, embeds = []) {
 const SENT_FIELD = {
   first: "Purchase Delay Warning Sent At",
   second: "Purchase Delay Second Warning Sent At",
-  arrival: "Purchase Arrival Check Sent At"
+  arrival: "Purchase Arrival Check Sent At",
+  order_update: "Purchase Order Update Sent At"
 };
 
 let lastRun = null;
