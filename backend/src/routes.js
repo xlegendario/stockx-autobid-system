@@ -12,6 +12,7 @@ import { recordHeartbeat, getRunnerHealth } from "./runnerHealth.js";
 import { takeSweepIfDue, applyPurchaseSweep, getPurchaseSweepStatus } from "./purchaseSweep.js";
 import { runPurchaseAlerts, getPurchaseAlertsStatus } from "./purchaseAlerts.js";
 import { runPurchaseCancels, getPurchaseCancelsStatus } from "./purchaseCancels.js";
+import { getStockXMailStatus } from "./stockxMail.js";
 
 const router = express.Router();
 
@@ -174,7 +175,7 @@ router.post("/purchase-sweep", async (req, res) => {
 });
 
 router.get("/purchase-sweep/status", (req, res) => {
-  res.json({ ok: true, ...getPurchaseSweepStatus(), alerts: getPurchaseAlertsStatus(), cancels: getPurchaseCancelsStatus() });
+  res.json({ ok: true, ...getPurchaseSweepStatus(), alerts: getPurchaseAlertsStatus(), cancels: getPurchaseCancelsStatus(), mail: getStockXMailStatus() });
 });
 
 router.get("/runner/health", (req, res) => {

@@ -2,6 +2,7 @@ import express from "express";
 import dotenv from "dotenv";
 import routes from "./routes.js";
 import { startRunnerHealthChecks } from "./runnerHealth.js";
+import { startStockXMailChecks } from "./stockxMail.js";
 
 dotenv.config();
 
@@ -23,6 +24,7 @@ app.use("/", routes);
 const port = process.env.PORT || 3000;
 
 startRunnerHealthChecks();
+startStockXMailChecks();
 
 app.listen(port, () => {
   console.log(`Backend running on port ${port}`);

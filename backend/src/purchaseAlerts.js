@@ -41,6 +41,11 @@ const FIRST_DAYS = Number(process.env.PURCHASE_FIRST_WARNING_DAYS) || 6;
 const TRANSIT_DAYS = Number(process.env.PURCHASE_TRANSIT_WARNING_DAYS) || 3;
 const SECOND_DAYS = Number(process.env.PURCHASE_SECOND_WARNING_DAYS) || 10;
 const ARRIVAL_CHECK_DAYS = Number(process.env.PURCHASE_ARRIVAL_CHECK_DAYS) || 2;
+// Fallback when StockX's "finding a new seller" mail is missed: the seller's
+// ship-by passed this many hours ago and nothing was shipped. The mail came
+// about 18 hours after the deadline on 03-12-2026.
+const NEW_SELLER_AFTER_HOURS = Number(process.env.PURCHASE_NEW_SELLER_AFTER_HOURS) || 24;
+const NOT_SHIPPED_BY_SELLER = new Set(["ORDER_CREATED", "SELLER_GENERATED_LABEL"]);
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -130,7 +135,8 @@ async function fetchWaitingPurchases() {
     "Purchase Status", "Purchase Status Since", "Purchase Seller Ship By",
     "First StockX Order Placed At", "Order Date", "StockX Order Number",
     "Purchase Delay Warning Sent At", "Purchase Delay Second Warning Sent At",
-    "Purchase Arrival Check Sent At", "Purchase Order Update Sent At", "Client Delay Warning Channel ID"
+    "Purchase Arrival Check Sent At", "Purchase Order Update Sent At", "Purchase New Seller Mail At",
+    "Client Delay Warning Channel ID"
   ];
 
   const records = [];
@@ -189,9 +195,17 @@ export function dueMessage(f, now = Date.now()) {
   // The first seller fell through and a new one is being looked for. The
   // store hears that once; while it lasts no delay message goes out, and
   // afterwards only a pair stuck with the carrier is news to them.
-  if (status === ORDER_UPDATE) {
-    return f["Purchase Order Update Sent At"] ? null : { kind: "order_update", reason: "new_seller" };
+  // Seen three ways: StockX's mail (first, and certain), StockX's own
+  // "Order Update" status, or the ship-by long gone with nothing shipped.
+  if (!f["Purchase Order Update Sent At"]) {
+    if (f["Purchase New Seller Mail At"]) return { kind: "order_update", reason: "new_seller_mail" };
+    if (status === ORDER_UPDATE) return { kind: "order_update", reason: "new_seller" };
+    const shipBy = time(f["Purchase Seller Ship By"]);
+    if (NOT_SHIPPED_BY_SELLER.has(status) && shipBy && now - shipBy >= NEW_SELLER_AFTER_HOURS * 3600 * 1000) {
+      return { kind: "order_update", reason: "ship_by_passed" };
+    }
   }
+  if (status === ORDER_UPDATE) return null;
   if (f["Purchase Order Update Sent At"]) {
     const told = time(f["Purchase Order Update Sent At"]);
     if (!f["Purchase Delay Second Warning Sent At"] && inTransitTooLong(f, status, now) && told < time(f["Purchase Status Since"])) {
