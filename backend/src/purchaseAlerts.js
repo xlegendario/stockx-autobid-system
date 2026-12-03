@@ -238,7 +238,7 @@ export function dueMessage(f, now = Date.now()) {
 export function storeMessage(f, due) {
   const status = text(f["Purchase Status"]);
   const product = [text(f["Product Name"]), text(f["Size"]) ? `EU ${text(f["Size"])}` : ""].filter(Boolean).join(" - ");
-  const where = STORE_STATUS[status] || "In transit";
+  const where = due.kind === "order_update" ? STORE_STATUS.ORDER_UPDATE : STORE_STATUS[status] || "In transit";
 
   let title;
   let body;
