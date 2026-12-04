@@ -320,6 +320,49 @@ function getLastOrderSyncTimestamp(fields) {
   return parsed.getTime();
 }
 
+/*
+ * A removal that just failed waits before it is handed out again.
+ *
+ * Removals go first of everything, and a failed one is retried (a bid that
+ * may still be live must not be written off). With only one removal in the
+ * queue that meant the same failing removal every single round: from 01-12
+ * to 04-12-2026 the MAIN runner was handed ORD-036391 ("2 bids for EU 44 on
+ * 555088-032; not removing one automatically") over and over, and nothing
+ * below it - verifying, order sync, tracking numbers - ever came round. The
+ * warehouse then found every StockX parcel unknown on the scan.
+ */
+const REMOVE_RETRY_AFTER_MINUTES = 30;
+
+function removalIsCoolingDown(fields) {
+  if (String(fields.LastAction || "") !== "BID_REMOVE_FAILED") return false;
+
+  const last = getLastSyncTimestamp(fields);
+
+  if (last === null) return false;
+
+  return Date.now() - last < REMOVE_RETRY_AFTER_MINUTES * 60 * 1000;
+}
+
+/*
+ * An order whose status has not been read for this long goes ahead of
+ * verifying bids.
+ *
+ * Order sync came last of all, and verifying live bids (one hour cooldown
+ * per bid) always has something to do for a runner with many bids. So the
+ * sync - the only thing that writes the StockX tracking number the warehouse
+ * scans parcels against - could wait for ever. Bids that need placing or
+ * raising still go first; only verifying gives way.
+ */
+const ORDER_SYNC_STALE_AFTER_HOURS = 2;
+
+function orderSyncIsStale(fields) {
+  const last = getLastOrderSyncTimestamp(fields);
+
+  if (last === null) return true;
+
+  return Date.now() - last >= ORDER_SYNC_STALE_AFTER_HOURS * 60 * 60 * 1000;
+}
+
 function getAccountGroupKey(fields) {
   const raw = normalizeLookup(fields["Merchant StockX Account Group Key"]);
 
@@ -502,7 +545,9 @@ export async function buildTask(
   for (const key of Object.keys(groups)) {
     const group = groups[key];
 
-    const firstRemove = group.find((record) => needsRemoval(record.fields));
+    const firstRemove = group.find(
+      (record) => needsRemoval(record.fields) && !removalIsCoolingDown(record.fields)
+    );
     if (firstRemove) {
       removeCandidates.push(firstRemove);
       continue;
@@ -968,6 +1013,18 @@ export async function buildTask(
       return new Date(a.createdTime) - new Date(b.createdTime);
     })[0];
   
+  const orderSyncTask = (record) => ({
+    type: "SYNC_ORDER_STATUS",
+    recordId: record.id,
+    orderNumber: getStockxOrderNumber(record.fields),
+    stockxUrl: record.fields["StockX URL"] || null
+  });
+
+  // A purchase not read for two hours goes before verifying; see orderSyncIsStale.
+  if (chosenOrderSync && orderSyncIsStale(chosenOrderSync.fields)) {
+    return orderSyncTask(chosenOrderSync);
+  }
+
   if (chosenVerify) {
     const fields = chosenVerify.fields;
     const sku = getSku(fields);
@@ -987,14 +1044,7 @@ export async function buildTask(
   }
   
   if (chosenOrderSync) {
-    const fields = chosenOrderSync.fields;
-  
-    return {
-      type: "SYNC_ORDER_STATUS",
-      recordId: chosenOrderSync.id,
-      orderNumber: getStockxOrderNumber(fields),
-      stockxUrl: fields["StockX URL"] || null
-    };
+    return orderSyncTask(chosenOrderSync);
   }
   
   if (chosenSecondOrderSync) {
