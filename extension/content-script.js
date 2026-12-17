@@ -2320,6 +2320,14 @@ const LOJIQ_START_MARGIN_PERCENT = 0.10;
 const LOJIQ_MAX_MARGIN_PERCENT = 0.05;
 const LOJIQ_BASE_COSTS = 5;
 
+// Never less than 10 including VAT on a pair: 8.26 net on the VAT flow.
+const LOJIQ_MIN_MARGIN = 10;
+const LOJIQ_MIN_MARGIN_NET = 8.26;
+
+// StockX's lowest processing fee. It is charged in another currency, so it
+// drifts: 6.17 to 6.48 between 01-11 and 16-12-2026. Kept a little above that.
+const STOCKX_MIN_PROCESSING_FEE = 6.6;
+
 function calculateStockXBidFromBudget({
   buyingPrice,
   isMax,
@@ -2355,10 +2363,31 @@ function calculateStockXBidFromBudget({
    */
   if (lojiqMargin) {
     const marginPercent = isMax ? LOJIQ_MAX_MARGIN_PERCENT : LOJIQ_START_MARGIN_PERCENT;
-    allowedSubtotal = (allowedSubtotal - LOJIQ_BASE_COSTS) / (1 + marginPercent);
+    const minimumMargin =
+      String(vatFlow || "").toUpperCase() === "VAT" ? LOJIQ_MIN_MARGIN_NET : LOJIQ_MIN_MARGIN;
+
+    allowedSubtotal = Math.min(
+      (allowedSubtotal - LOJIQ_BASE_COSTS) / (1 + marginPercent),
+      allowedSubtotal - minimumMargin
+    );
   }
 
   const shipping = 10.95;
+
+  /*
+   * With our margin in it, the bid pays whichever fee is higher. The split at
+   * 69 below took the percentage from there on, while the minimum fee runs to
+   * a bid of about 107, so pairs in between cost up to 2 more than planned.
+   */
+  if (lojiqMargin) {
+    const bid = Math.min(
+      allowedSubtotal - shipping - STOCKX_MIN_PROCESSING_FEE,
+      (allowedSubtotal - shipping) / (1 + feePercent)
+    );
+
+    return Math.max(0, Math.floor(bid));
+  }
+
   const fixedFee = 5.95;
 
   const fixedFeeBid = allowedSubtotal - shipping - fixedFee;
