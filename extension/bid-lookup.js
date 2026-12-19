@@ -13,6 +13,9 @@
  * uses. Only rows for the task's SKU come back. `complete` is false when a
  * list did not come in whole; a bid may only be called missing when both did.
  *
+ * With options.all every bid comes back, whatever its SKU, and of the orders
+ * only the newest page: that is the list check for all bids at once.
+ *
  * Returns { ok, complete, bids: [{ style, size, amount }],
  * orders: [{ orderNumber, style, size, statusKey, purchaseDate }] } or
  * { ok: false, error }.
@@ -29,7 +32,8 @@ export async function stockxBidLookupInPage(options) {
       .filter(Boolean);
 
   const wanted = skuParts(options?.sku);
-  if (!wanted.length) return { ok: false, error: "No SKU to look up" };
+  const all = options?.all === true;
+  if (!all && !wanted.length) return { ok: false, error: "No SKU to look up" };
 
   const originalFetch = window.fetch;
   let headers = null;
@@ -92,7 +96,7 @@ export async function stockxBidLookupInPage(options) {
   try {
     // An empty search on an empty box changes nothing and asks nothing, so
     // the SKU is typed (in the table's own box, which only filters the table).
-    triggerSearch(String(options?.sku || "").split("/")[0].trim());
+    triggerSearch(all ? "a" : String(options?.sku || "").split("/")[0].trim());
     if (!(await waitForHeaders())) {
       triggerSearch("");
       if (!(await waitForHeaders())) {
@@ -118,6 +122,7 @@ export async function stockxBidLookupInPage(options) {
     };
 
     const matches = (node) => {
+      if (all) return true;
       const style = skuParts(node.productVariant?.product?.styleId);
       return style.some((part) => wanted.includes(part));
     };
@@ -167,6 +172,7 @@ export async function stockxBidLookupInPage(options) {
 
         after = buying.pageInfo?.endCursor || null;
         if (!buying.pageInfo?.hasNextPage || !after) return rows;
+        if (all && state === "PENDING") return rows;
         await sleep(300);
       }
 

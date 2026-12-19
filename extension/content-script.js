@@ -56,6 +56,25 @@ async function onPageReady() {
   const stored = await chrome.storage.local.get("currentTask");
   currentTask = stored.currentTask || null;
 
+  // The check of all live bids at once, done the same way on the bids page.
+  if (currentTask?.type === "BID_LIST_SWEEP") {
+    if (window.location.pathname.startsWith("/buying/bids")) {
+      setTimeout(async () => {
+        if (await stopIfNeeded("bid list sweep")) return;
+        chrome.runtime.sendMessage({ type: "RUN_BID_LIST_SWEEP" }, (response) => {
+          if (chrome.runtime.lastError) {
+            console.warn("Bid list sweep message failed:", chrome.runtime.lastError.message);
+            return;
+          }
+          console.log("Bid list sweep:", response);
+        });
+      }, 1500);
+    } else {
+      window.location.href = "https://stockx.com/buying/bids";
+    }
+    return;
+  }
+
   // The purchase status sweep runs in the page itself; the service worker
   // does the work once this page is up.
   if (currentTask?.type === "PURCHASE_STATUS_SWEEP") {

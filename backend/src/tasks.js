@@ -1,5 +1,6 @@
 import { resolveStockxUrlBySku } from "./stockx.js";
 import { updateOrder } from "./airtable.js";
+import { wasSeenLive } from "./bidListSweep.js";
 
 import {
   isInitialSecondBidFlowCandidate,
@@ -382,6 +383,23 @@ function getGroupKey(fields) {
   return `${accountGroup}|${sku}|${size}`;
 }
 
+// MAIN_ACCOUNT records go by account group, the rest by their own runner.
+export function belongsToRunner(fields, runnerName, accountGroupKey) {
+  const mode = String(normalizeLookup(fields["Merchant StockX Account Mode"]) || "").trim().toUpperCase();
+  if (mode === "MAIN_ACCOUNT") return !!accountGroupKey && getAccountGroupKey(fields) === accountGroupKey;
+  return getRunner(fields) === normalizeRunner(runnerName);
+}
+
+export function buildVerifyTask(record) {
+  return {
+    type: "VERIFY_BID_STATUS",
+    recordId: record.id,
+    sku: getSku(record.fields),
+    size: record.fields["Size"],
+    stockxUrl: record.fields["StockX URL"] || null
+  };
+}
+
 export function debugRecords(records, runnerName) {
   const normalizedRequestedRunner = normalizeRunner(runnerName);
 
@@ -660,6 +678,8 @@ export async function buildTask(
     }
 
     if (!isReadyForVerify(f)) continue;
+    // On StockX's own list of live bids a moment ago; see bidListSweep.js.
+    if (wasSeenLive(record.id)) continue;
 
     verifyCandidates.push(record);
   }
@@ -1026,17 +1046,7 @@ export async function buildTask(
   }
 
   if (chosenVerify) {
-    const fields = chosenVerify.fields;
-    const sku = getSku(fields);
-    const size = fields["Size"];
-  
-    return {
-      type: "VERIFY_BID_STATUS",
-      recordId: chosenVerify.id,
-      sku,
-      size,
-      stockxUrl: fields["StockX URL"] || null
-    };
+    return buildVerifyTask(chosenVerify);
   }
   
   if (chosenSecondVerify) {

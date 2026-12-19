@@ -6,7 +6,14 @@ import {
   fetchSecondActiveBids,
   fetchSecondOrdersPlaced
 } from "./airtable.js";
-import { buildTask, debugRecords } from "./tasks.js";
+import { buildTask, buildVerifyTask, belongsToRunner, debugRecords } from "./tasks.js";
+import {
+  takeBidListSweepIfDue,
+  applyBidListSweep,
+  hasSuspects,
+  takeSuspect,
+  getBidListSweepStatus
+} from "./bidListSweep.js";
 import { submitTaskResult } from "./results.js";
 import { recordHeartbeat, getRunnerHealth } from "./runnerHealth.js";
 import { takeSweepIfDue, applyPurchaseSweep, getPurchaseSweepStatus } from "./purchaseSweep.js";
@@ -62,6 +69,17 @@ router.post("/tasks/next", async (req, res) => {
     // Only runners that say they can run the sweep get it; older extensions
     // keep receiving bid tasks exactly as before.
     const capabilities = Array.isArray(req.body.capabilities) ? req.body.capabilities : [];
+
+    if (capabilities.includes("bid-list-sweep")) {
+      // A bid that left StockX's list is probably a purchase: first of all.
+      if (hasSuspects(runnerName, accountGroupKey)) {
+        const suspect = takeSuspect(runnerName, accountGroupKey, await fetchActiveBids());
+        if (suspect) return res.json({ ok: true, task: buildVerifyTask(suspect) });
+      }
+
+      const bidList = takeBidListSweepIfDue(runnerName, accountGroupKey);
+      if (bidList) return res.json({ ok: true, task: bidList });
+    }
 
     if (capabilities.includes("purchase-sweep")) {
       const sweep = takeSweepIfDue(runnerName, accountGroupKey);
@@ -172,6 +190,31 @@ router.post("/purchase-sweep", async (req, res) => {
     console.error("Purchase sweep failed:", err);
     res.status(500).json({ ok: false, error: err.message });
   }
+});
+
+router.post("/bid-list-sweep", async (req, res) => {
+  try {
+    const runnerName = String(req.body.runnerName || "").trim().toLowerCase();
+    const accountGroupKey = String(req.body.accountGroupKey || "").trim().toLowerCase() || null;
+
+    const result = await applyBidListSweep({
+      runnerName,
+      accountGroupKey,
+      bids: req.body.bids,
+      orders: req.body.orders,
+      complete: req.body.complete,
+      belongs: (fields) => belongsToRunner(fields, runnerName, accountGroupKey)
+    });
+
+    res.json({ ok: true, result });
+  } catch (err) {
+    console.error("Bid list sweep failed:", err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+router.get("/bid-list-sweep/status", (req, res) => {
+  res.json({ ok: true, ...getBidListSweepStatus() });
 });
 
 router.get("/purchase-sweep/status", (req, res) => {

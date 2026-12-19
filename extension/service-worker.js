@@ -474,6 +474,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === "RUN_BID_LIST_SWEEP") {
+    handleBidListSweep(sender?.tab?.id)
+      .then((response) => sendResponse(response))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+
+    return true;
+  }
+
   if (message.type === "RUN_PURCHASE_SWEEP") {
     handlePurchaseSweep(sender?.tab?.id)
       .then((response) => sendResponse(response))
@@ -569,6 +577,75 @@ async function runBidLookup(tabId, sku) {
   });
 
   return injection?.result || { ok: false, error: "The bid lookup returned nothing" };
+}
+
+/*
+ * All live bids at once: read inside the bids page and posted to the backend,
+ * which puts any bid that left the list in front of the verify queue.
+ */
+async function handleBidListSweep(tabId) {
+  const { currentTask } = await chrome.storage.local.get(["currentTask"]);
+
+  if (currentTask?.type !== "BID_LIST_SWEEP") {
+    return { ok: false, error: "No bid list sweep is running" };
+  }
+
+  await loadState();
+
+  let failure = null;
+  let summary = null;
+
+  try {
+    if (!tabId) throw new Error("The bids page has no tab");
+
+    const [injection] = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func: stockxBidLookupInPage,
+      args: [{ all: true }]
+    });
+
+    const page = injection?.result;
+    if (!page?.ok) throw new Error(page?.error || "The bid list returned nothing");
+
+    const profile = await requireRunnerProfile();
+    const res = await fetchWithTimeout(`${CONFIG.BACKEND_URL}/bid-list-sweep`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        runnerName: profile.RUNNER_NAME,
+        accountGroupKey: profile.ACCOUNT_GROUP_KEY,
+        bids: page.bids,
+        orders: page.orders,
+        complete: page.complete
+      })
+    });
+
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || "The backend refused the bid list");
+
+    summary = data.result;
+  } catch (err) {
+    failure = err.message;
+    console.error("Bid list sweep failed:", err);
+  }
+
+  await clearCurrentTaskState();
+  await chrome.storage.local.set({
+    lastResultAt: new Date().toISOString(),
+    lastResultAction: failure ? "BID_LIST_SWEEP_FAILED" : "BID_LIST_SWEEP_DONE",
+    ...(failure ? { lastErrorAt: new Date().toISOString(), lastError: `Bid list: ${failure}` } : {})
+  });
+
+  // Runs every other task or so: a success here says nothing about placing
+  // bids, so it must not reset the streak that raises the alert.
+  if (failure) await updateFailureStreak(true, { action: "BID_LIST_SWEEP_FAILED", errorMessage: failure });
+
+  if (isRunnerEnabled) {
+    await scheduleNextRun(failure ? ERROR_RETRY_DELAY_MS : 1000);
+  }
+
+  return failure ? { ok: false, error: failure } : { ok: true, summary };
 }
 
 /*
@@ -923,7 +1000,7 @@ async function fetchNextTask() {
       accountGroupKey: profile.ACCOUNT_GROUP_KEY,
       minOrderDate: profile.MIN_ORDER_DATE || null,
       // Tells the backend this version can run the purchase status sweep.
-      capabilities: ["purchase-sweep"]
+      capabilities: ["purchase-sweep", "bid-list-sweep"]
     })
   });
 
@@ -993,6 +1070,7 @@ function buildStockXUrl(task) {
 
   // VERIFY flows → direct naar bids page
   if (
+    task.type === "BID_LIST_SWEEP" ||
     task.type === "VERIFY_BID_STATUS" ||
     task.type === "VERIFY_SECOND_BID_STATUS"
   ) {
