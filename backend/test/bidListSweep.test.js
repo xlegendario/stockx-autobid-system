@@ -103,6 +103,23 @@ test("the page script reads every page of bids and one page of orders", async ()
   assert.equal(out.complete, true);
   assert.deepEqual(asked, ["CURRENT", "CURRENT2", "PENDING"]);
   assert.equal(out.bids.length, 2);
+
+  // StockX refusing pages over 10: smaller ones, from the same point on.
+  const sizes = [];
+  window.fetch = async (url, init) => {
+    const { variables } = JSON.parse(init.body);
+    if (variables.state === "PENDING") {
+      sizes.push(variables.first);
+      if (variables.first > 10) return { json: async () => ({ errors: [{ message: "Failed to fetch from Subgraph" }] }) };
+    }
+    return real(url, init);
+  };
+  const smaller = await stockxBidLookupInPage({ sku: "S1" });
+  assert.equal(smaller.ordersError, null);
+  assert.equal(smaller.complete, true);
+  assert.deepEqual(sizes, [50, 50, 20, 20, 10, 10]);
+  window.fetch = real;
+
   asked.length = 0;
   const single = await stockxBidLookupInPage({ sku: "S1" });
   assert.deepEqual(asked, ["CURRENT", "CURRENT2", "PENDING", "PENDING2"]);

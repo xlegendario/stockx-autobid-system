@@ -82,8 +82,8 @@ export async function stockxPurchaseSweepInPage(options) {
       ...(tableRequest?.variables || {})
     };
 
-    async function fetchPage(state, after) {
-      const variables = { ...baseVariables, first: 50, state, sort: "MATCHED_AT", order: "DESC" };
+    async function fetchPage(state, after, first) {
+      const variables = { ...baseVariables, first, state, sort: "MATCHED_AT", order: "DESC" };
       if (after) variables.after = after;
       else delete variables.after;
 
@@ -107,6 +107,24 @@ export async function stockxPurchaseSweepInPage(options) {
       return json.data?.viewer?.buying;
     }
 
+    // Smaller pieces when StockX refuses a page; see bid-lookup.js. Once a size
+    // works it is kept for the rest of the list.
+    const PAGE_SIZES = [50, 20, 10, 5];
+
+    async function readPage(state, after, paging) {
+      for (;;) {
+        try {
+          const buying = await fetchPage(state, after, PAGE_SIZES[paging.index]);
+          if (!buying) throw new Error(`StockX ${state}: no buying data in the answer`);
+          return buying;
+        } catch (err) {
+          if (paging.index >= PAGE_SIZES.length - 1) throw err;
+          paging.index++;
+          await sleep(1500);
+        }
+      }
+    }
+
     const cutoff = Number.isFinite(since) ? since : Date.now() - 30 * 24 * 60 * 60 * 1000;
     const orders = [];
     const pages = {};
@@ -114,11 +132,12 @@ export async function stockxPurchaseSweepInPage(options) {
     for (const state of ["PENDING", "HISTORICAL"]) {
       let after = null;
       let count = 0;
+      const paging = { index: 0 };
 
+      // maxPages counts pages of 50, whatever size they came in.
       while (count < maxPages) {
-        const buying = await fetchPage(state, after);
-        if (!buying) throw new Error(`StockX ${state}: no buying data in the answer`);
-        count++;
+        const buying = await readPage(state, after, paging);
+        count += PAGE_SIZES[paging.index] / 50;
 
         let reachedCutoff = false;
 

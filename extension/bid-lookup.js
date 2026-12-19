@@ -23,7 +23,11 @@
 export async function stockxBidLookupInPage(options) {
   const KNOWN_HASH = "1c6bd81d62599316be18d6a2b2e9ae1c92967bc6fcbe69f8e5cc2935dc75a167";
   const GATEWAY = "https://gateway.stockx.com/api/graphql";
-  const MAX_PAGES = 20;
+  const MAX_ROWS = 1000;
+  // On 19-12-2026 StockX refused the SneakerAsk orders in pages of 50, all
+  // evening, while the site itself showed them. So a page that keeps failing
+  // is asked for in smaller pieces, from the same point on.
+  const PAGE_SIZES = [50, 20, 10, 5];
 
   const skuParts = (value) =>
     String(value || "")
@@ -129,19 +133,22 @@ export async function stockxBidLookupInPage(options) {
 
     let complete = true;
 
-    async function readAll(state) {
-      const rows = [];
+    // Fills `rows` as it goes, so what came in before an error is kept.
+    async function readAll(state, rows = []) {
       let after = null;
+      let sizeIndex = 0;
+      let read = 0;
 
-      for (let page = 0; page < MAX_PAGES; page++) {
-        const variables = { ...baseVariables, first: 50, state, sort: "MATCHED_AT", order: "DESC" };
+      while (read < MAX_ROWS) {
+        const first = PAGE_SIZES[sizeIndex];
+        const variables = { ...baseVariables, first, state, sort: "MATCHED_AT", order: "DESC" };
         if (after) variables.after = after;
 
         // StockX now and then answers "Failed to fetch from Subgraph"; asking
         // again a moment later normally works.
         let json = null;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          if (attempt) await sleep(1500 * attempt);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (attempt) await sleep(1500);
 
           const res = await originalFetch(GATEWAY, {
             method: "POST",
@@ -158,6 +165,11 @@ export async function stockxBidLookupInPage(options) {
           if (json && !json.errors?.length && json.data?.viewer?.buying) break;
         }
 
+        if ((json?.errors?.length || !json?.data?.viewer?.buying) && sizeIndex < PAGE_SIZES.length - 1) {
+          sizeIndex++;
+          continue;
+        }
+
         if (json?.errors?.length) {
           throw new Error(`StockX ${state}: ${json.errors.map((e) => e.message).join("; ")}`);
         }
@@ -169,10 +181,11 @@ export async function stockxBidLookupInPage(options) {
           const node = edge.node || {};
           if (matches(node)) rows.push(node);
         }
+        read += first;
 
         after = buying.pageInfo?.endCursor || null;
         if (!buying.pageInfo?.hasNextPage || !after) return rows;
-        if (all && state === "PENDING") return rows;
+        if (all && state === "PENDING" && read >= 50) return rows;
         await sleep(300);
       }
 
@@ -188,20 +201,22 @@ export async function stockxBidLookupInPage(options) {
 
     // A failing orders list does not undo a live bid that was found; it only
     // leaves the answer incomplete, so nothing can be called missing.
-    let orders = [];
+    const orderNodes = [];
     let ordersError = null;
     try {
-      orders = (await readAll("PENDING")).map((node) => ({
-        orderNumber: node.orderNumber || null,
-        style: node.productVariant?.product?.styleId || null,
-        size: node.localizedSizeTitle || null,
-        statusKey: node.state?.statusKey || null,
-        purchaseDate: node.purchaseDate || null
-      }));
+      await readAll("PENDING", orderNodes);
     } catch (err) {
       ordersError = String(err?.message || err);
       complete = false;
     }
+
+    const orders = orderNodes.map((node) => ({
+      orderNumber: node.orderNumber || null,
+      style: node.productVariant?.product?.styleId || null,
+      size: node.localizedSizeTitle || null,
+      statusKey: node.state?.statusKey || null,
+      purchaseDate: node.purchaseDate || null
+    }));
 
     return { ok: true, complete, bids, orders, ordersError };
   } catch (err) {
