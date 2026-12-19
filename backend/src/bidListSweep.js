@@ -29,6 +29,7 @@ const lastResults = new Map();
 const seenLiveAt = new Map();
 const suspects = new Map(); // record id -> runner key
 const handedOutAt = new Map();
+const offListAt = new Map();
 
 const one = (value) => (Array.isArray(value) ? value[0] : value);
 const runnerKey = (runnerName, accountGroupKey) =>
@@ -111,11 +112,14 @@ export async function applyBidListSweep({ runnerName, accountGroupKey, bids, ord
   for (const id of live) {
     seenLiveAt.set(id, now);
     suspects.delete(id);
+    offListAt.delete(id);
   }
 
   let urgent = 0;
   if (!implausible) {
     for (const id of missing) {
+      seenLiveAt.delete(id);
+      offListAt.set(id, now);
       if (now - (handedOutAt.get(id) || 0) < RETRY_AFTER_MS) continue;
       suspects.set(id, key);
       urgent++;
@@ -131,6 +135,9 @@ export async function applyBidListSweep({ runnerName, accountGroupKey, bids, ord
     ourBids: records.length,
     stillLive: live.length,
     notOnList: missing.length,
+    offList: records
+      .filter((record) => missing.includes(record.id))
+      .map((record) => `${one(record.fields["Order ID"])} ${one(record.fields.SKU)} EU ${one(record.fields.Size)}`),
     toVerifyNow: urgent,
     ...(implausible ? { ignored: "none of our bids on the list" } : {})
   };
@@ -163,6 +170,16 @@ export function takeSuspect(runnerName, accountGroupKey, records, now = Date.now
 
 export function wasSeenLive(recordId, now = Date.now()) {
   return now - (seenLiveAt.get(recordId) || 0) < SEEN_LIVE_FOR_MS;
+}
+
+/*
+ * Not on StockX's list at the last look. Raising such a bid would place a new
+ * one, and buy a second pair when the first was accepted. A failed verify
+ * leaves "verified still live" standing with a fresh time, so that alone does
+ * not stop the raise.
+ */
+export function isOffList(recordId, now = Date.now()) {
+  return now - (offListAt.get(recordId) || 0) < 60 * 60 * 1000;
 }
 
 export function getBidListSweepStatus() {

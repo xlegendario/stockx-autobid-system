@@ -6,7 +6,7 @@ process.env.AIRTABLE_BASE_ID ||= "appTest";
 process.env.AIRTABLE_TABLE_NAME ||= "Orders";
 process.env.AIRTABLE_TOKEN ||= "test";
 
-const { compareBidList, applyBidListSweep, hasSuspects, takeSuspect, wasSeenLive, takeBidListSweepIfDue } =
+const { compareBidList, applyBidListSweep, hasSuspects, takeSuspect, wasSeenLive, isOffList, takeBidListSweepIfDue } =
   await import("../src/bidListSweep.js");
 
 const now = Date.now();
@@ -56,6 +56,8 @@ test("a suspect goes out once, to its own runner, and not again right away", asy
   assert.equal(result.toVerifyNow, 1);
   assert.equal(wasSeenLive("s1"), true);
   assert.equal(wasSeenLive("s2"), false);
+  assert.equal(isOffList("s1"), false);
+  assert.equal(isOffList("s2"), true);
   assert.equal(hasSuspects("other", "x"), false);
   assert.equal(takeSuspect("r", "main", records).id, "s2");
   assert.equal(takeSuspect("r", "main", records), null);

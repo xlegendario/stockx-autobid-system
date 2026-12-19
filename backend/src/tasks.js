@@ -1,6 +1,6 @@
 import { resolveStockxUrlBySku } from "./stockx.js";
 import { updateOrder } from "./airtable.js";
-import { wasSeenLive } from "./bidListSweep.js";
+import { isOffList, wasSeenLive } from "./bidListSweep.js";
 
 import {
   isInitialSecondBidFlowCandidate,
@@ -640,6 +640,7 @@ export async function buildTask(
     const firstUpdatePlace = group.find((record) => {
       const f = record.fields;
       if (isBeforeMinOrderDate(record, minOrderDate)) return false;
+      if (hasBidPlaced(f) && isOffList(record.id)) return false;
       return needsBidUpdate(f) && shouldPlaceOrUpdate(f);
     });
 
