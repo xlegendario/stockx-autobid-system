@@ -649,15 +649,24 @@ function parseMoneyValue(raw) {
     } else {
       normalized = cleaned.replace(/,/g, "");
     }
-  } else if (hasComma) {
-    normalized = cleaned.replace(",", ".");
-  } else {
-    normalized = cleaned;
+  } else if (hasComma || hasDot) {
+    // One kind of separator. StockX writes "€2,353" for 2353 euros: three
+    // digits after it make it a thousands separator ("1.821" too), one or
+    // two make it decimals ("139,29"). A price never has three decimals.
+    // Reading "€2,353" as 2.353 bought a pair of 2353 on a max of 1692
+    // (ORD-040317, 19-12-2026).
+    const sep = hasComma ? "," : ".";
+    normalized = /^-?\d{1,3}([.,]\d{3})+$/.test(cleaned)
+      ? cleaned.split(sep).join("")
+      : cleaned.replace(sep, ".");
   }
 
   const parsed = Number(normalized);
   return Number.isFinite(parsed) ? parsed : null;
 }
+
+// No pair on StockX costs this little; a lower price is a misread page.
+const MIN_PLAUSIBLE_PRICE = 25;
 
 function extractFinalStockXPriceFromText(text) {
   const raw = String(text || "");
@@ -667,22 +676,9 @@ function extractFinalStockXPriceFromText(text) {
     .map((line) => line.trim())
     .filter(Boolean);
 
-  function parseDisplayedEuro(value) {
-    const cleaned = String(value || "")
-      .replace(/[^\d.,]/g, "")
-      .trim();
-
-    if (!cleaned) return null;
-
-    // 139.29 of 139,29 = decimalen
-    const decimalMatch = cleaned.match(/^(\d+)[.,](\d{2})$/);
-    if (decimalMatch) {
-      return Number(`${decimalMatch[1]}.${decimalMatch[2]}`);
-    }
-
-    const parsed = Number(cleaned.replace(",", "."));
-    return Number.isFinite(parsed) ? parsed : null;
-  }
+  // Amounts of 1000 and more ("€2,458.46") came out as NaN here, so the
+  // order got no Final StockX Price.
+  const parseDisplayedEuro = parseMoneyValue;
 
   for (let i = 0; i < lines.length - 1; i++) {
     const label = normalizeText(lines[i]);
@@ -2622,6 +2618,11 @@ function calculateLimitsOnBidInputScreen(attempt = 0, knownBuyNowPrice = null) {
     }
   }
 
+  if (Number.isFinite(buyNowPrice) && buyNowPrice < MIN_PLAUSIBLE_PRICE) {
+    console.log("🧮 Buy Now read as implausibly low; using the fixed test bid", { buyNowPrice });
+    buyNowPrice = null;
+  }
+
   const testBidSource = Number.isFinite(buyNowPrice)
     ? "BUY_NOW_MINUS_1"
     : "FALLBACK_200_NO_BUY_NOW";
@@ -2775,6 +2776,11 @@ function waitForSubtotalAndReportStockXLimits(attempt = 0, testBid, testBidSourc
     return;
   }
 
+  if (feePercent > 0.5) {
+    reportCalculationFailure(`processing fee of ${Math.round(feePercent * 100)}% is not real (test bid ${testBid}, subtotal ${subtotal})`);
+    return;
+  }
+
   const reviewButton = findVisibleReviewButtonForSafetyCheck();
 
   if (reviewButton) {
@@ -2911,6 +2917,13 @@ async function switchToBuyNowIfCheaperOrEqual(attempt = 0) {
     intendedOffer,
     buyNowPrice: buyNow.price
   });
+
+  if (buyNow.price < MIN_PLAUSIBLE_PRICE) {
+    console.log("🛑 Buy Now price read as implausibly low; not buying, continuing Offer flow", {
+      text: buyNow.text
+    });
+    return false;
+  }
 
   if (buyNow.price > intendedOffer) {
     console.log(

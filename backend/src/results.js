@@ -62,6 +62,18 @@ export async function submitTaskResult(recordId, payload) {
       });
     }
 
+    // StockX's fee is a few percent. Far more means the page was misread:
+    // "€2,353" read as 2.353 gave a test bid of 1 and a max bid of 223 on a
+    // 1692 budget, and older runners still read it that way (ORD-040317).
+    const feePercent = Number(payload.feePercent);
+    if (Number.isFinite(feePercent) && feePercent > 0.5) {
+      return await updateOrder(recordId, {
+        LastAction: "STOCKX_LIMITS_CALCULATION_FAILED",
+        LastSyncAt: now,
+        ErrorMessage: `StockX limits rejected: processing fee ${Math.round(feePercent * 100)}% of the test bid is not real (test bid ${payload.testBid}, subtotal ${payload.subtotal})`
+      });
+    }
+
     return await updateOrder(recordId, {
       "Start StockX Bid": startBid,
       "Max StockX Bid": maxBid,
